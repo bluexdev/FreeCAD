@@ -23,6 +23,7 @@
 
 import ast
 import os
+import re
 
 import FreeCAD
 import FreeCADGui
@@ -39,6 +40,20 @@ p, li { white-space: pre-wrap; }</style></head><body>inserthere</body></html>"""
 
 URL = "https://wiki.freecad.org/BIM_ingame_tutorial"
 TESTINTERVAL = 1000  # interval between tests
+
+
+def _parse_tutorial(page):
+    # MediaWiki emits either HTML or XHTML line breaks between steps.
+    descriptions = re.findall(
+        r"<p><br\s*/?>\s*</p>\s*<p><br\s*/?>\s*</p>\s*(.*?)<p><b>Tutorial step", page
+    )
+    goal1 = re.findall(r'goal1">(.*?)</div', page)
+    goal2 = re.findall(r'goal2">(.*?)</div', page)
+    # The introductory block has goals but no playable step.
+    blocks = page.count('class="infotext"')
+    if blocks < 2 or not (len(descriptions) + 1 == len(goal1) == len(goal2) == blocks):
+        raise ValueError("Incomplete BIM tutorial")
+    return [""] + descriptions, goal1, goal2
 
 
 class BIM_Tutorial:
@@ -92,8 +107,7 @@ class BIM_Tutorial:
             QtCore.QTimer.singleShot(1000, self.load)
 
     def load(self, arg=None):
-        import re
-        import sys
+        from http.client import HTTPException
         from urllib.request import urlopen
 
         # initial loading
@@ -104,21 +118,18 @@ class BIM_Tutorial:
         # load tutorial from wiki
         offlineloc = os.path.join(FreeCAD.getUserAppDataDir(), "BIM", "Tutorial", "Tutorial.html")
         try:
-            u = urlopen(URL)
-            html = u.read()
-            if sys.version_info.major >= 3:
-                html = html.decode("utf8")
-            html = html.replace("\n", " ")
-            html = html.replace('href="/', 'href="https://wiki.freecad.org/')
-            html = re.sub('<div id="toc".*?</ul> </div>', "", html)  # remove table of contents
-            u.close()
-        except:
-            # unable to load tutorial. Look for offline version
-            if os.path.exists(offlineloc):
-                f = open(offlineloc)
-                html = f.read()
-                f.close()
-            else:
+            with urlopen(URL) as response:
+                page = response.read().decode("utf-8")
+            page = page.replace("\n", " ")
+            page = page.replace('href="/', 'href="https://wiki.freecad.org/')
+            page = re.sub('<div id="toc".*?</ul> </div>', "", page)  # remove table of contents
+            tutorial = _parse_tutorial(page)
+        except (HTTPException, OSError, ValueError):
+            # Never replace a working offline tutorial with an incomplete response.
+            try:
+                with open(offlineloc, encoding="utf-8") as cached:
+                    tutorial = _parse_tutorial(cached.read())
+            except (OSError, ValueError):
                 FreeCAD.Console.PrintError(
                     translate(
                         "BIM",
@@ -128,21 +139,12 @@ class BIM_Tutorial:
                 )
                 return
         else:
-            if not os.path.exists(os.path.dirname(offlineloc)):
-                os.makedirs(os.path.dirname(offlineloc))
-            f = open(offlineloc, "w", encoding="utf-8")
-            f.write(html)
-            f.close()
+            os.makedirs(os.path.dirname(offlineloc), exist_ok=True)
+            with open(offlineloc, "w", encoding="utf-8") as cached:
+                cached.write(page)
 
-        # setup title and progress bar
-        self.steps = len(re.findall(r"infotext", html)) - 1
-
-        # setup description texts and goals
-        self.descriptions = [""] + re.findall(
-            "<p><br /> </p><p><br /> </p> (.*?)<p><b>Tutorial step", html
-        )
-        self.goal1 = re.findall(r'goal1">(.*?)</div', html)
-        self.goal2 = re.findall(r'goal2">(.*?)</div', html)
+        self.descriptions, self.goal1, self.goal2 = tutorial
+        self.steps = len(self.descriptions) - 1
         # self.test1 = re.findall(r'test1".*?>(.*?)</div', html)
         # self.test2 = re.findall(r'test2".*?>(.*?)</div', html)
         self.test1 = ["False"] * len(self.goal1)
